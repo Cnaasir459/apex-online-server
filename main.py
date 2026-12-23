@@ -1,6 +1,8 @@
 """APEX-OS Online Server - complete FastAPI implementation.
 
 Endpoints:
+- GET  /                                 (service status)
+- GET  /online                           (online service status)
 - GET  /health
 - GET  /api/stats
 - PUT  /api/stats                         (admin)
@@ -383,6 +385,29 @@ app = FastAPI(title="APEX-OS Online Server", version=APP_VERSION, lifespan=lifes
 # ---------------------------------------------------------------------------
 # Public API endpoints
 # ---------------------------------------------------------------------------
+
+
+@app.get("/")
+async def root() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "service": "apex-online-server",
+        "message": "APEX-OS Online Server is running",
+        "version": APP_VERSION,
+        "time": utc_now(),
+    }
+
+
+@app.get("/online")
+async def online() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "online": True,
+        "service": "apex-online-server",
+        "message": "APEX-OS Online is available",
+        "version": APP_VERSION,
+        "time": utc_now(),
+    }
 
 
 @app.get("/health")

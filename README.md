@@ -52,6 +52,8 @@ The server creates `data/` automatically on startup and puts no runtime files in
 
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
+| `/` | GET | No | Service status landing response |
+| `/online` | GET | No | Online service availability response |
 | `/health` | GET | No | Health check |
 | `/api/stats?playerId=...` | GET | No | Get player statistics |
 | `/api/stats` | PUT | `X-Admin-Key` | Update player stats |
