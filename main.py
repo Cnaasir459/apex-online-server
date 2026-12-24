@@ -37,6 +37,7 @@ from typing import Any, Optional
 import aiofiles
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -380,6 +381,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="APEX-OS Online Server", version=APP_VERSION, lifespan=lifespan)
+
+# Allow the website preview and local development to read public GET endpoints.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:8080",
+        "https://id-preview--48d7fbc3-1101-44ec-ac1e-d11d1c881947.lovable.app",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET"],
+    allow_headers=[],
+)
 
 
 # ---------------------------------------------------------------------------
