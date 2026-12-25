@@ -130,7 +130,12 @@ def unban_player(player_id: str) -> int:
 
 def get_moderation() -> dict[str, list[dict[str, Any]]]:
     with connect() as conn:
-        rows = conn.execute("SELECT player_id,action,reason,created_at,admin FROM moderation_records ORDER BY id DESC").fetchall()
+        rows = conn.execute(
+            """SELECT player_id,action,reason,created_at,admin,active
+               FROM moderation_records
+               WHERE action='kick' OR (action='ban' AND active=TRUE)
+               ORDER BY id DESC"""
+        ).fetchall()
     result = {"banned": [], "kicked": []}
     for r in rows:
         result["banned" if r["action"] == "ban" else "kicked"].append(
