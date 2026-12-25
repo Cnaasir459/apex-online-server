@@ -26,7 +26,7 @@ Run locally:
 uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-The app applies the additive schema in `schema/migrations/001_initial_postgres.sql` at startup. The migration uses `CREATE TABLE/INDEX IF NOT EXISTS`; it does not drop tables or erase rows.
+The app applies the additive schema in `schema/migrations/001_initial_postgres.sql` at startup. The migration uses `CREATE TABLE/INDEX IF NOT EXISTS`; it does not drop tables or erase rows. Startup skips tables and indexes that already exist, so a least-privilege runtime role (such as `apex_render_app`) with schema, table, and sequence grants can boot against a schema provisioned by the database owner. If an existing table is missing one of its indexes, the table owner must create it (or grant ownership); `CREATE INDEX` cannot be run by a non-owner role, even with `IF NOT EXISTS`.
 
 ## Neon migration workflow
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -14,6 +15,18 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+
+MIGRATION_PATH = Path(__file__).parent / "schema/migrations/001_initial_postgres.sql"
+MIGRATION_LOCK_KEY = 0x415045585F494E49  # transaction-scoped advisory lock for startup DDL
+_CREATE_TABLE_RE = re.compile(
+    r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+_CREATE_INDEX_RE = re.compile(
+    r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"\s+ON\s+([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
 
 
 def database_url() -> str:
@@ -27,13 +40,70 @@ def connect():
     return psycopg.connect(database_url(), row_factory=dict_row, connect_timeout=10)
 
 
+def _strip_leading_comments(statement: str) -> str:
+    lines = [line for line in statement.splitlines() if not line.strip().startswith("--")]
+    return "\n".join(lines).strip()
+
+
+def _relation_exists(conn: psycopg.Connection, name: str, relkinds: tuple[str, ...]) -> bool:
+    placeholders = ", ".join(["%s"] * len(relkinds))
+    row = conn.execute(
+        f"""SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = current_schema()
+              AND c.relname = %s
+              AND c.relkind::text IN ({placeholders})
+            LIMIT 1""",
+        (name, *relkinds),
+    ).fetchone()
+    return row is not None
+
+
 def initialize() -> None:
-    migration = Path(__file__).parent / "schema/migrations/001_initial_postgres.sql"
-    sql = migration.read_text(encoding="utf-8")
+    """Apply the additive schema migration as an idempotent startup step.
+
+    The runtime database role (for example apex_render_app) may have DML and
+    sequence grants on tables owned by another role. PostgreSQL permits
+    CREATE TABLE IF NOT EXISTS on such tables, but CREATE INDEX IF NOT EXISTS
+    requires table ownership even when the index already exists. Skip objects
+    that are already present so least-privilege startup does not require
+    ownership of a schema provisioned by the database owner.
+    """
+    sql = MIGRATION_PATH.read_text(encoding="utf-8")
     with connect() as conn:
-        for statement in sql.split(";"):
-            if statement.strip():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
+        for raw_statement in sql.split(";"):
+            statement = _strip_leading_comments(raw_statement)
+            if not statement:
+                continue
+
+            table_match = _CREATE_TABLE_RE.match(statement)
+            if table_match:
+                if _relation_exists(conn, table_match.group(1), ("r", "p")):
+                    continue
                 conn.execute(statement)
+                continue
+
+            index_match = _CREATE_INDEX_RE.match(statement)
+            if index_match:
+                index_name, table_name = index_match.group(1), index_match.group(2)
+                if _relation_exists(conn, index_name, ("i", "I")):
+                    continue
+                try:
+                    conn.execute(statement)
+                except psycopg.errors.InsufficientPrivilege as exc:
+                    message = str(exc)
+                    if "must be owner of table" in message or "must be owner of relation" in message:
+                        raise RuntimeError(
+                            f"Schema migration needs to create index {index_name!r} on existing table "
+                            f"{table_name!r}, but the current database role does not own that table. "
+                            "Create the missing index with the table owner role or transfer ownership."
+                        ) from exc
+                    raise
+                continue
+
+            conn.execute(statement)
 
 
 def get_stats(player_id: str) -> dict[str, Any]:
