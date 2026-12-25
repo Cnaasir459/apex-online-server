@@ -13,6 +13,7 @@ import secrets
 import sqlite3
 import time
 from pathlib import Path
+from contextlib import contextmanager
 from typing import Any
 
 PBKDF2_ITERATIONS = 310_000
@@ -35,8 +36,21 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+@contextmanager
+def _database(path: Path):
+    conn = _connect(path)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def initialize(path: Path) -> None:
-    with _connect(path) as conn:
+    with _database(path) as conn:
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
@@ -97,7 +111,7 @@ def create_user(path: Path, username: str, email: str, password: str) -> tuple[d
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     try:
-        with _connect(path) as conn:
+        with _database(path) as conn:
             conn.execute(
                 """INSERT INTO users
                    (id, username, username_norm, email, email_norm, password_salt, password_hash, created_at)
