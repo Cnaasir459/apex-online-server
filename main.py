@@ -25,6 +25,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import hmac
+import hashlib
+import secrets
 import json
 import logging
 import os
@@ -152,6 +154,7 @@ class SessionCreate(RequestModel):
 class SessionJoin(RequestModel):
     sessionId: str = Field(min_length=1, max_length=128)
     playerId: str = Field(min_length=1, max_length=128)
+    password: Optional[str] = Field(default=None, max_length=128)
 
 
 class KickRequest(RequestModel):
@@ -295,6 +298,38 @@ def normalize_sessions(data: Any) -> list[dict[str, Any]]:
         return []
     return [session for session in data if isinstance(session, dict)]
 
+def hash_session_password(password: str) -> str:
+    """Hash a lobby password with PBKDF2-HMAC-SHA256 and a random salt."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310_000)
+    return f"pbkdf2_sha256${salt.hex()}${digest.hex()}"
+
+
+def verify_session_password(password: Optional[str], stored: Optional[str]) -> bool:
+    """Verify current hashes and safely accept legacy plaintext records during migration."""
+    if stored is None:
+        return password is None
+    if not password:
+        return False
+    if stored.startswith("pbkdf2_sha256$"):
+        try:
+            _, salt_hex, digest_hex = stored.split("$", 2)
+            salt = bytes.fromhex(salt_hex)
+            expected = bytes.fromhex(digest_hex)
+            actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310_000)
+            return hmac.compare_digest(actual, expected)
+        except (ValueError, TypeError):
+            return False
+    return hmac.compare_digest(password.encode("utf-8"), str(stored).encode("utf-8"))
+
+
+def public_session(session: dict[str, Any]) -> dict[str, Any]:
+    """Return lobby metadata without exposing a stored password or password hash."""
+    result = copy.deepcopy(session)
+    stored_password = result.pop("password", None)
+    result["hasPassword"] = stored_password is not None
+    return result
+
 
 def is_player_banned(bans: Any, player_id: str) -> bool:
     for entry in normalize_bans(bans)["banned"]:
@@ -390,8 +425,8 @@ app.add_middleware(
         "https://id-preview--48d7fbc3-1101-44ec-ac1e-d11d1c881947.lovable.app",
     ],
     allow_credentials=False,
-    allow_methods=["GET"],
-    allow_headers=[],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -489,19 +524,11 @@ async def create_announcement(
 
 @app.get("/game-files.json")
 async def get_game_files() -> dict[str, Any]:
-    return {
-        "files": [
-            {
-                "name": "game_files.zip",
-                "url": "https://example.com/game_files.zip",
-                "size": 4294967296,
-                "hash": "sha256:abcdef123456...",
-            }
-        ],
-        "lastUpdated": utc_now(),
-    }
+    # Do not advertise placeholder URLs or fabricated hashes as downloadable game files.
+    return {"files": [], "available": False, "message": "No verified game files are configured.", "lastUpdated": utc_now()}
 
 
+@app.post("/session/create")
 @app.post("/online/session/create")
 async def create_session(session: SessionCreate) -> dict[str, Any]:
     async with file_lock:
@@ -517,16 +544,17 @@ async def create_session(session: SessionCreate) -> dict[str, Any]:
             "players": [session.playerId],
             "host": session.playerId,
             "createdAt": utc_now(),
-            "password": session.password,
+            "password": hash_session_password(session.password) if session.password else None,
             "maxPlayers": session.maxPlayers,
         }
         sessions.append(session_data)
         await _write_json_unlocked(config.SESSIONS_FILE, sessions)
 
     logger.info("Session created: %s by %s", session_data["sessionId"], session.playerId)
-    return session_data
+    return public_session(session_data)
 
 
+@app.post("/session/join")
 @app.post("/online/session/join")
 async def join_session(join: SessionJoin) -> dict[str, Any]:
     async with file_lock:
@@ -543,6 +571,13 @@ async def join_session(join: SessionJoin) -> dict[str, Any]:
         if target_session is None:
             raise HTTPException(status_code=404, detail="Session not found")
 
+        stored_password = target_session.get("password")
+        if not verify_session_password(join.password, stored_password):
+            raise HTTPException(status_code=403, detail="Incorrect session password")
+        # Upgrade legacy plaintext lobby passwords after a successful join.
+        if stored_password is not None and not str(stored_password).startswith("pbkdf2_sha256$"):
+            target_session["password"] = hash_session_password(str(stored_password))
+
         players = target_session.get("players")
         if not isinstance(players, list):
             players = []
@@ -558,16 +593,18 @@ async def join_session(join: SessionJoin) -> dict[str, Any]:
             players.append(join.playerId)
             await _write_json_unlocked(config.SESSIONS_FILE, sessions)
 
-        response_session = copy.deepcopy(target_session)
+        response_session = public_session(target_session)
+        await _write_json_unlocked(config.SESSIONS_FILE, sessions)
 
     logger.info("Player %s joined session %s", join.playerId, join.sessionId)
     return {"success": True, "session": response_session}
 
 
+@app.get("/sessions")
 @app.get("/online/sessions")
 async def list_sessions() -> dict[str, Any]:
     sessions = normalize_sessions(await read_json_file(config.SESSIONS_FILE, []))
-    return {"sessions": sessions}
+    return {"sessions": [public_session(session) for session in sessions]}
 
 
 # ---------------------------------------------------------------------------
