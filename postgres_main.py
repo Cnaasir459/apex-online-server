@@ -59,13 +59,15 @@ class Announcement(RequestModel):
 
 class SessionCreate(RequestModel):
     sessionName: str = Field(min_length=1, max_length=100)
-    playerId: str = Field(min_length=1, max_length=128)
+    # Accepted for legacy clients but ignored: identity comes from the Bearer token.
+    playerId: Optional[str] = Field(default=None, max_length=128)
     password: Optional[str] = Field(default=None, max_length=128)
     maxPlayers: int = Field(default=16, ge=1, le=64)
 
 class SessionJoin(RequestModel):
     sessionId: str = Field(min_length=1, max_length=128)
-    playerId: str = Field(min_length=1, max_length=128)
+    # Accepted for legacy clients but ignored: identity comes from the Bearer token.
+    playerId: Optional[str] = Field(default=None, max_length=128)
     password: Optional[str] = Field(default=None, max_length=128)
 
 class ModerationRequest(RequestModel):
@@ -211,11 +213,12 @@ async def get_game_files():
 
 @app.post("/session/create")
 @app.post("/online/session/create")
-async def create_session(session: SessionCreate):
-    if await asyncio.to_thread(storage.is_banned,session.playerId):
+async def create_session(session: SessionCreate, user: dict[str, Any] = Depends(require_account)):
+    player_id = user["id"]
+    if await asyncio.to_thread(storage.is_banned,player_id):
         raise HTTPException(status_code=403,detail="Banned user")
-    record = {"sessionId":str(uuid.uuid4()),"sessionName":session.sessionName,"players":[session.playerId],
-              "host":session.playerId,"createdAt":utc_now(),
+    record = {"sessionId":str(uuid.uuid4()),"sessionName":session.sessionName,"players":[player_id],
+              "host":player_id,"createdAt":utc_now(),
               "password":hash_session_password(session.password) if session.password else None,
               "maxPlayers":session.maxPlayers}
     await asyncio.to_thread(storage.create_session,record)
@@ -223,8 +226,9 @@ async def create_session(session: SessionCreate):
 
 @app.post("/session/join")
 @app.post("/online/session/join")
-async def join_session(join: SessionJoin):
-    if await asyncio.to_thread(storage.is_banned,join.playerId):
+async def join_session(join: SessionJoin, user: dict[str, Any] = Depends(require_account)):
+    player_id = user["id"]
+    if await asyncio.to_thread(storage.is_banned,player_id):
         raise HTTPException(status_code=403,detail="Banned user")
     try:
         record = await asyncio.to_thread(storage.get_session,join.sessionId)
@@ -235,10 +239,10 @@ async def join_session(join: SessionJoin):
     if not verify_session_password(join.password,record.get("password")):
         raise HTTPException(status_code=403,detail="Incorrect session password")
     players = record.get("players") or []
-    if join.playerId not in players:
+    if player_id not in players:
         if len(players) >= record["maxPlayers"]:
             raise HTTPException(status_code=400,detail="Session full")
-        players.append(join.playerId)
+        players.append(player_id)
         record["players"] = players
         await asyncio.to_thread(storage.update_session,record)
     return {"success":True,"session":public_session(record)}
@@ -274,20 +278,41 @@ async def unban_player(player_id: str, _: None = Depends(require_admin)):
 async def get_reports(_: None = Depends(require_admin)):
     return await asyncio.to_thread(storage.get_moderation)
 
+async def _websocket_account(websocket: WebSocket, token: Optional[str]) -> Optional[dict[str, Any]]:
+    authorization = websocket.headers.get("authorization")
+    if not authorization and token:
+        authorization = f"Bearer {token}"
+    try:
+        bearer = _bearer_token(authorization)
+    except HTTPException:
+        return None
+    return await asyncio.to_thread(account_auth.user_for_token, bearer)
+
 @app.websocket("/ws/kick")
 @app.websocket("/ws")
-async def kick_websocket(websocket: WebSocket, playerId: Optional[str] = Query(default=None,max_length=128)):
+async def kick_websocket(
+    websocket: WebSocket,
+    token: Optional[str] = Query(default=None, max_length=512),
+    playerId: Optional[str] = Query(default=None, max_length=128),
+) -> None:
+    """Authenticated kick/ban notification socket.
+
+    A valid Bearer token is required in the Authorization header or ?token=.
+    Identity is derived from that token; any client-supplied playerId or
+    PLAYER_ID:<id> message is ignored.
+    """
+    del playerId
+    user = await _websocket_account(websocket, token)
+    if user is None:
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
-    websocket_players[websocket] = playerId.strip() if playerId and playerId.strip() else None
+    websocket_players[websocket] = user["id"]
     try:
         while True:
             message = await websocket.receive_text()
             if message == "ping":
                 await websocket.send_json({"type":"pong"})
-            elif message.startswith("PLAYER_ID:"):
-                value = message.split(":",1)[1].strip()
-                if value:
-                    websocket_players[websocket] = value
     except WebSocketDisconnect:
         pass
     finally:
