@@ -133,7 +133,7 @@ def create_user(path: Path, username: str, email: str, password: str) -> tuple[d
 
 def login(path: Path, email: str, password: str) -> tuple[dict[str, Any], str] | None:
     email = email.strip().lower()
-    with _connect(path) as conn:
+    with _database(path) as conn:
         row = conn.execute("SELECT * FROM users WHERE email_norm = ?", (email,)).fetchone()
         if row is None:
             # Keep the failure path computationally similar to a real password check.
@@ -155,7 +155,7 @@ def login(path: Path, email: str, password: str) -> tuple[dict[str, Any], str] |
 def user_for_token(path: Path, token: str) -> dict[str, Any] | None:
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     now = int(time.time())
-    with _connect(path) as conn:
+    with _database(path) as conn:
         row = conn.execute(
             """SELECT u.* FROM auth_tokens t JOIN users u ON u.id=t.user_id
                WHERE t.token_hash=? AND t.expires_at>?""",
@@ -166,7 +166,7 @@ def user_for_token(path: Path, token: str) -> dict[str, Any] | None:
 
 def revoke_token(path: Path, token: str) -> None:
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    with _connect(path) as conn:
+    with _database(path) as conn:
         conn.execute("DELETE FROM auth_tokens WHERE token_hash=?", (token_hash,))
 
 
@@ -174,7 +174,7 @@ def register_device(path: Path, user_id: str, device_id: str, device_name: str) 
     # Only a one-way digest is persisted; the client-provided identifier is not.
     device_hash = hashlib.sha256(device_id.encode("utf-8")).hexdigest()
     now = int(time.time())
-    with _connect(path) as conn:
+    with _database(path) as conn:
         conn.execute(
             """INSERT INTO devices(user_id, device_hash, device_name, created_at, last_seen)
                VALUES (?, ?, ?, ?, ?)
