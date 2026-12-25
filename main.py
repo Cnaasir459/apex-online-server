@@ -44,6 +44,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 import config
+import auth as account_auth
 
 BASE_DIR = Path(__file__).resolve().parent
 ADMIN_DIR = BASE_DIR / "admin"
@@ -128,6 +129,22 @@ class RequestModel(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
 
+class RegisterRequest(RequestModel):
+    username: str = Field(min_length=3, max_length=24)
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=10, max_length=128)
+
+
+class LoginRequest(RequestModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class DeviceRegisterRequest(RequestModel):
+    deviceId: str = Field(min_length=16, max_length=256)
+    deviceName: str = Field(default="iOS device", min_length=1, max_length=80)
+
+
 class PlayerStats(RequestModel):
     playerId: str = Field(min_length=1, max_length=128)
     kills: int = Field(default=0, ge=0)
@@ -176,6 +193,7 @@ websocket_players: dict[WebSocket, Optional[str]] = {}
 
 # Serializes read-modify-write operations across all JSON data files.
 file_lock = asyncio.Lock()
+AUTH_DB_PATH = account_auth.database_path(config.DATA_DIR)
 
 # ---------------------------------------------------------------------------
 # File initialization and locked JSON helpers
@@ -411,6 +429,8 @@ async def lifespan(app: FastAPI):
     logger.info("Starting APEX-OS Online Server v%s...", APP_VERSION)
     init_data_dir()
     logger.info("Data directory ready at %s", config.DATA_DIR)
+    await asyncio.to_thread(account_auth.initialize, AUTH_DB_PATH)
+    logger.info("Account database initialized at %s", AUTH_DB_PATH)
     yield
     logger.info("Server shutting down...")
 
@@ -426,8 +446,94 @@ app.add_middleware(
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+
+# ---------------------------------------------------------------------------
+# Public account authentication endpoints
+# ---------------------------------------------------------------------------
+
+
+def _bearer_token(authorization: Optional[str]) -> str:
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(status_code=401, detail="A valid Bearer token is required")
+    return token.strip()
+
+
+async def require_account(authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    token = _bearer_token(authorization)
+    user = await asyncio.to_thread(account_auth.user_for_token, AUTH_DB_PATH, token)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or expired access token")
+    return user
+
+
+@app.post("/auth/register", status_code=201)
+async def register_account(request: RegisterRequest) -> dict[str, Any]:
+    try:
+        user, token = await asyncio.to_thread(
+            account_auth.create_user, AUTH_DB_PATH, request.username, request.email, request.password
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "success": True,
+        "user": user,
+        "accessToken": token,
+        "tokenType": "Bearer",
+        "expiresIn": account_auth.TOKEN_TTL_SECONDS,
+    }
+
+
+@app.post("/auth/login")
+async def login_account(request: LoginRequest) -> dict[str, Any]:
+    result = await asyncio.to_thread(
+        account_auth.login, AUTH_DB_PATH, request.email, request.password
+    )
+    if result is None:
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    user, token = result
+    return {
+        "success": True,
+        "user": user,
+        "accessToken": token,
+        "tokenType": "Bearer",
+        "expiresIn": account_auth.TOKEN_TTL_SECONDS,
+    }
+
+
+@app.get("/auth/me")
+async def get_current_account(user: dict[str, Any] = Depends(require_account)) -> dict[str, Any]:
+    return {"authenticated": True, "user": user}
+
+
+@app.post("/auth/logout")
+async def logout_account(
+    authorization: Optional[str] = Header(default=None),
+    _: dict[str, Any] = Depends(require_account),
+) -> dict[str, bool]:
+    token = _bearer_token(authorization)
+    await asyncio.to_thread(account_auth.revoke_token, AUTH_DB_PATH, token)
+    return {"success": True}
+
+
+@app.post("/auth/device")
+async def register_account_device(
+    request: DeviceRegisterRequest,
+    user: dict[str, Any] = Depends(require_account),
+) -> dict[str, Any]:
+    result = await asyncio.to_thread(
+        account_auth.register_device,
+        AUTH_DB_PATH,
+        user["id"],
+        request.deviceId,
+        request.deviceName,
+    )
+    return {"success": True, "device": result}
 
 
 # ---------------------------------------------------------------------------
