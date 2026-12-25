@@ -25,6 +25,13 @@ class PostgreSQLPersistenceTests(unittest.TestCase):
         postgres_auth.revoke_token(token)
         self.assertIsNone(postgres_auth.user_for_token(token))
 
+    def test_unbanned_players_disappear_from_active_ban_reports(self):
+        player_id = "ban-test-" + uuid.uuid4().hex
+        storage.add_moderation(player_id, "test ban", "ban")
+        self.assertTrue(any(row["playerId"] == player_id for row in storage.get_moderation()["banned"]))
+        self.assertEqual(storage.unban_player(player_id), 1)
+        self.assertFalse(any(row["playerId"] == player_id for row in storage.get_moderation()["banned"]))
+
     def test_stats_and_session_persist(self):
         suffix = uuid.uuid4().hex
         stats = {"playerId": suffix, "kills": 3, "deaths": 1, "playtime": 90, "level": 2, "xp": 15}
