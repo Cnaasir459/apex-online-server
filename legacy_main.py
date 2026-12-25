@@ -163,14 +163,16 @@ class Announcement(RequestModel):
 
 class SessionCreate(RequestModel):
     sessionName: str = Field(min_length=1, max_length=100)
-    playerId: str = Field(min_length=1, max_length=128)
+    # Accepted for legacy clients but ignored: identity comes from the Bearer token.
+    playerId: Optional[str] = Field(default=None, max_length=128)
     password: Optional[str] = Field(default=None, max_length=128)
     maxPlayers: int = Field(default=16, ge=1, le=64)
 
 
 class SessionJoin(RequestModel):
     sessionId: str = Field(min_length=1, max_length=128)
-    playerId: str = Field(min_length=1, max_length=128)
+    # Accepted for legacy clients but ignored: identity comes from the Bearer token.
+    playerId: Optional[str] = Field(default=None, max_length=128)
     password: Optional[str] = Field(default=None, max_length=128)
 
 
@@ -636,19 +638,23 @@ async def get_game_files() -> dict[str, Any]:
 
 @app.post("/session/create")
 @app.post("/online/session/create")
-async def create_session(session: SessionCreate) -> dict[str, Any]:
+async def create_session(
+    session: SessionCreate,
+    user: dict[str, Any] = Depends(require_account),
+) -> dict[str, Any]:
+    player_id = user["id"]
     async with file_lock:
         bans = await _read_json_unlocked(config.BANS_FILE, default_bans())
-        if is_player_banned(bans, session.playerId):
-            logger.warning("Blocked session creation for banned player %s", session.playerId)
+        if is_player_banned(bans, player_id):
+            logger.warning("Blocked session creation for banned player %s", player_id)
             raise HTTPException(status_code=403, detail="Banned user")
 
         sessions = normalize_sessions(await _read_json_unlocked(config.SESSIONS_FILE, default_sessions()))
         session_data = {
             "sessionId": str(uuid.uuid4()),
             "sessionName": session.sessionName,
-            "players": [session.playerId],
-            "host": session.playerId,
+            "players": [player_id],
+            "host": player_id,
             "createdAt": utc_now(),
             "password": hash_session_password(session.password) if session.password else None,
             "maxPlayers": session.maxPlayers,
@@ -656,17 +662,21 @@ async def create_session(session: SessionCreate) -> dict[str, Any]:
         sessions.append(session_data)
         await _write_json_unlocked(config.SESSIONS_FILE, sessions)
 
-    logger.info("Session created: %s by %s", session_data["sessionId"], session.playerId)
+    logger.info("Session created: %s by %s", session_data["sessionId"], player_id)
     return public_session(session_data)
 
 
 @app.post("/session/join")
 @app.post("/online/session/join")
-async def join_session(join: SessionJoin) -> dict[str, Any]:
+async def join_session(
+    join: SessionJoin,
+    user: dict[str, Any] = Depends(require_account),
+) -> dict[str, Any]:
+    player_id = user["id"]
     async with file_lock:
         bans = await _read_json_unlocked(config.BANS_FILE, default_bans())
-        if is_player_banned(bans, join.playerId):
-            logger.warning("Blocked session join for banned player %s", join.playerId)
+        if is_player_banned(bans, player_id):
+            logger.warning("Blocked session join for banned player %s", player_id)
             raise HTTPException(status_code=403, detail="Banned user")
 
         sessions = normalize_sessions(await _read_json_unlocked(config.SESSIONS_FILE, default_sessions()))
@@ -689,20 +699,20 @@ async def join_session(join: SessionJoin) -> dict[str, Any]:
             players = []
             target_session["players"] = players
 
-        if join.playerId not in players:
+        if player_id not in players:
             max_players = target_session.get("maxPlayers", 16)
             if not isinstance(max_players, int) or isinstance(max_players, bool):
                 max_players = 16
             if len(players) >= max_players:
                 raise HTTPException(status_code=400, detail="Session full")
 
-            players.append(join.playerId)
+            players.append(player_id)
             await _write_json_unlocked(config.SESSIONS_FILE, sessions)
 
         response_session = public_session(target_session)
         await _write_json_unlocked(config.SESSIONS_FILE, sessions)
 
-    logger.info("Player %s joined session %s", join.playerId, join.sessionId)
+    logger.info("Player %s joined session %s", player_id, join.sessionId)
     return {"success": True, "session": response_session}
 
 
@@ -802,30 +812,43 @@ async def get_reports(_: None = Depends(require_admin)) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+async def _websocket_account(websocket: WebSocket, token: Optional[str]) -> Optional[dict[str, Any]]:
+    authorization = websocket.headers.get("authorization")
+    if not authorization and token:
+        authorization = f"Bearer {token}"
+    try:
+        bearer = _bearer_token(authorization)
+    except HTTPException:
+        return None
+    return await asyncio.to_thread(account_auth.user_for_token, AUTH_DB_PATH, bearer)
+
+
 @app.websocket("/ws/kick")
 @app.websocket("/ws")
 async def kick_websocket(
     websocket: WebSocket,
+    token: Optional[str] = Query(default=None, max_length=512),
     playerId: Optional[str] = Query(default=None, max_length=128),
 ) -> None:
-    """Register a player socket and push kick events when an admin acts.
+    """Authenticated kick/ban notification socket.
 
-    Clients may identify themselves either with ?playerId=<id> or by sending
-    the text message "PLAYER_ID:<id>" after connecting. Sending "ping" receives
-    a JSON {"type": "pong"} reply.
+    A valid Bearer token is required in the Authorization header or ?token=.
+    Identity is derived from that token; any client-supplied playerId or
+    PLAYER_ID:<id> message is ignored.
     """
+    del playerId
+    user = await _websocket_account(websocket, token)
+    if user is None:
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
-    websocket_players[websocket] = playerId.strip() if playerId and playerId.strip() else None
+    websocket_players[websocket] = user["id"]
 
     try:
         while True:
             message = await websocket.receive_text()
             if message == "ping":
                 await websocket.send_json({"type": "pong"})
-            elif message.startswith("PLAYER_ID:"):
-                registered = message.split(":", 1)[1].strip()
-                if registered:
-                    websocket_players[websocket] = registered
     except WebSocketDisconnect:
         pass
     except Exception:

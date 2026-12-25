@@ -62,21 +62,22 @@ Render's ephemeral filesystem is no longer used for application records. Server 
 | `/api/stats` | PUT | Admin key | Update player stats |
 | `/announcements.json` | GET | Public | Read announcements |
 | `/announcements` | POST | Admin key | Publish announcement |
-| `/session/create`, `/online/session/create` | POST | Currently public | Create lobby |
-| `/session/join`, `/online/session/join` | POST | Currently public | Join lobby |
+| `/session/create`, `/online/session/create` | POST | Bearer | Create lobby bound to the authenticated account |
+| `/session/join`, `/online/session/join` | POST | Bearer | Join lobby as the authenticated account |
 | `/sessions`, `/online/sessions` | GET | Public | List lobbies |
 | `/admin/kick`, `/admin/ban` | POST | Admin key | Moderation action |
 | `/admin/unban/{player_id}` | DELETE | Admin key | Remove active ban |
 | `/admin/reports` | GET | Admin key | Moderation history |
-| `/ws`, `/ws/kick` | WebSocket | Legacy client identity | Kick/ban notifications |
+| `/ws`, `/ws/kick` | WebSocket | Bearer (`Authorization` header or `?token=`) | Kick/ban notifications for the authenticated account |
 
 ## Security and compatibility notes
 
 - Passwords use salted PBKDF2-HMAC-SHA256. Bearer tokens are random; only SHA-256 token digests are stored.
 - Session passwords are stored as salted PBKDF2 hashes and are never returned in API responses.
 - Existing session routes and response field names are retained for compatibility.
-- **Important:** session creation/join and WebSocket player identity still accept client-supplied player IDs for legacy compatibility. They are not proof of account identity. Do not treat this as production-grade account-bound multiplayer until the iOS client sends Bearer tokens and the API derives player identity from the authenticated account.
-- No Five Star Port service replacement, real-time global game networking, or iOS binary changes are included in this backend database migration.
+- Session creation and join require a valid Bearer token. Player identity (`host`, `players`, ban/kick matching) is derived from the authenticated account's `id`; any client-supplied `playerId` field is accepted only for legacy request compatibility and is ignored.
+- WebSocket connections require a valid Bearer token in the `Authorization` header or `?token=` query parameter. Client-supplied `playerId` query parameters and `PLAYER_ID:` messages are ignored.
+- No Five Star Port service replacement, real-time global game networking, or iOS binary changes are included in this backend. The authenticated session API and kick notifications are the account-bound multiplayer control plane; the game client still uses its own UDP transport for gameplay packets.
 - Existing SQLite accounts and JSON records are not automatically imported. A separate, verified import is required if those files contain data worth preserving.
 
 ## Tests
