@@ -1,6 +1,6 @@
 # APEX-OS Online Server
 
-A FastAPI server for the GTA V RP iOS application with admin authentication, player stats, announcements, sessions, and real-time kick/ban notifications.
+A FastAPI server for the APEX-OS iOS application with public accounts, device registration, admin authentication, player stats, announcements, sessions, and real-time kick/ban notifications.
 
 ## Requirements
 
@@ -55,7 +55,7 @@ The server creates `data/` automatically on startup and puts no runtime files in
 | `/` | GET | No | Service status landing response |
 | `/online` | GET | No | Online service availability response |
 | `/health` | GET | No | Health check |
-| `/api/stats?playerId=...` | GET | No | Get player statistics |
+| `/auth/register` | POST | No | Public account registration; returns a 30-day Bearer token |\n| `/auth/login` | POST | No | Account login; returns a 30-day Bearer token |\n| `/auth/me` | GET | Bearer token | Get the authenticated account |\n| `/auth/logout` | POST | Bearer token | Revoke the current access token |\n| `/auth/device` | POST | Bearer token | Register a device identifier (stored as a SHA-256 digest) |\n| `/api/stats?playerId=...` | GET | No | Get player statistics |
 | `/api/stats` | PUT | `X-Admin-Key` | Update player stats |
 | `/announcements.json` | GET | No | Get app announcements |
 | `/announcements` | POST | `X-Admin-Key` | Create an announcement |
@@ -69,6 +69,27 @@ The server creates `data/` automatically on startup and puts no runtime files in
 | `/admin/unban/{player_id}` | DELETE | `X-Admin-Key` | Remove a player's ban |
 | `/admin/reports` | GET | `X-Admin-Key` | List ban/kick records |
 | `/ws` or `/ws/kick` | WebSocket | No | Real-time kick events for a player |
+
+### Public accounts
+
+Registration is open: no invite code, administrator approval, or Telegram/Discord verification is required. Register with a username (3-24 letters, numbers, or underscores), email address, and password (10-128 characters). Email addresses and usernames are unique (case-insensitive). The server stores passwords using salted PBKDF2-HMAC-SHA256 and returns an opaque random Bearer token; only a SHA-256 digest of each token is stored. Tokens expire after 30 days. Use `Authorization: Bearer <accessToken>` for protected account endpoints. Logout revokes the current token.
+
+Example registration:
+
+```json
+POST /auth/register
+{
+  "username": "Player_One",
+  "email": "player@example.com",
+  "password": "a-long-unique-password"
+}
+```
+
+Device registration requires an authenticated token and a client-generated stable device identifier of at least 16 characters. The server stores only its SHA-256 digest, not the raw identifier. This is account-level device registration, not proof of device integrity or anti-cheat.
+
+**Persistence requirement:** accounts, tokens, and device records are stored in SQLite. The default path is `data/accounts.sqlite3`. Render's default filesystem is ephemeral, so accounts can be lost on restart/redeploy unless `AUTH_DB_PATH` is pointed at a mounted persistent disk or a managed database. Do not open public registration to real users until durable storage is configured. The current free Render deployment has not been configured or tested for durable account storage.
+
+**Integration limitation:** existing game-session endpoints still accept client-supplied player IDs and are not yet bound to account tokens. Do not treat those IDs as authenticated identities. This change establishes the account API only; it does not complete Five Star Port replacement or global multiplayer.
 
 ### Session passwords
 
