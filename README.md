@@ -44,7 +44,7 @@ Use these settings:
 - **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
 - **Environment variable:** `ADMIN_API_KEY` = your private admin key
 
-The server creates `data/` automatically on startup and puts no runtime files in a subfolder such as `apex-online-server/`. The admin panel is mounted from the `admin/` folder next to `main.py`.
+The server creates `data/` automatically on startup and puts no runtime files in a subfolder such as `apex-online-server/`. The admin panel is mounted from the `admin/` folder next to `main.py`. CORS currently allows the configured Lovable preview origin and local development; add the final production website origin to `allow_origins` in `main.py` before browser requests from the published site.
 
 > Render's default filesystem is ephemeral: bans, kicks, sessions, and stats are reset whenever the service restarts or redeploys. Attach a Render persistent disk and point the data directory at it (or switch to a managed database) before relying on moderation records in production.
 
@@ -59,10 +59,10 @@ The server creates `data/` automatically on startup and puts no runtime files in
 | `/api/stats` | PUT | `X-Admin-Key` | Update player stats |
 | `/announcements.json` | GET | No | Get app announcements |
 | `/announcements` | POST | `X-Admin-Key` | Create an announcement |
-| `/game-files.json` | GET | No | Get download links |
-| `/online/session/create` | POST | No | Create a game session |
-| `/online/session/join` | POST | No | Join a game session |
-| `/online/sessions` | GET | No | List active sessions |
+| `/game-files.json` | GET | No | Returns an empty unavailable manifest until verified files are configured |
+| `/online/session/create` or `/session/create` | POST | No | Create a game session; lobby passwords are salted PBKDF2 hashes |
+| `/online/session/join` or `/session/join` | POST | No | Join a game session; send `password` when the lobby is protected |
+| `/online/sessions` or `/sessions` | GET | No | List active sessions without exposing passwords or hashes |
 | `/admin` | GET | Key in page | Admin panel |
 | `/admin/kick` | POST | `X-Admin-Key` | Kick a player and remove them from sessions |
 | `/admin/ban` | POST | `X-Admin-Key` | Ban a player and remove them from sessions |
@@ -70,9 +70,15 @@ The server creates `data/` automatically on startup and puts no runtime files in
 | `/admin/reports` | GET | `X-Admin-Key` | List ban/kick records |
 | `/ws` or `/ws/kick` | WebSocket | No | Real-time kick events for a player |
 
+### Session passwords
+
+Lobby passwords are stored as salted PBKDF2-HMAC-SHA256 hashes and are never returned by session-create, session-join, or session-list responses. A protected lobby must be joined with a JSON `password` field. Existing plaintext lobby passwords are upgraded to hashes when sessions are listed or joined. The response includes `hasPassword` instead of a password value.
+
 ### WebSocket kick notifications
 
 Connect to `ws://HOST/ws?playerId=PLAYER_ID` (or `/ws/kick?playerId=PLAYER_ID`). A client can also connect first and send `PLAYER_ID:<id>`; sending `ping` returns `{"type": "pong"}`.
+
+**Security limitation:** WebSocket player IDs are still client-asserted and are not authenticated. Do not treat these notifications as proof of player identity or as an authoritative anti-cheat/moderation channel. A real player account/token system is still required before trusting player IDs.
 
 When an admin kicks or bans that player, the server sends:
 
