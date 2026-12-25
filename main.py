@@ -603,7 +603,16 @@ async def join_session(join: SessionJoin) -> dict[str, Any]:
 @app.get("/sessions")
 @app.get("/online/sessions")
 async def list_sessions() -> dict[str, Any]:
-    sessions = normalize_sessions(await read_json_file(config.SESSIONS_FILE, []))
+    async with file_lock:
+        sessions = normalize_sessions(await _read_json_unlocked(config.SESSIONS_FILE, default_sessions()))
+        migrated = False
+        for session in sessions:
+            stored_password = session.get("password")
+            if stored_password is not None and not str(stored_password).startswith("pbkdf2_sha256$"):
+                session["password"] = hash_session_password(str(stored_password))
+                migrated = True
+        if migrated:
+            await _write_json_unlocked(config.SESSIONS_FILE, sessions)
     return {"sessions": [public_session(session) for session in sessions]}
 
 
