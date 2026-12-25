@@ -34,5 +34,9 @@ jobs:
         run: pip install -r requirements.txt
       - name: Compile Python modules
         run: python -m compileall -q .
+      - name: Verify PostgreSQL entrypoint selection
+        run: python -c "import main; assert main.app.title == 'APEX-OS Online Server'"
+      - name: Verify legacy startup without DATABASE_URL
+        run: env -u DATABASE_URL python -c "import main; assert main.app.title == 'APEX-OS Online Server'"
       - name: Run tests
         run: python -m unittest discover -s tests -v
